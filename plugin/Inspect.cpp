@@ -1,0 +1,51 @@
+#include "TestPanel.h"
+#include <iostream>
+#include <juce_audio_processors/juce_audio_processors.h>
+using namespace juce;
+int main(int argc, char **argv) {
+    ScopedJuceInitialiser_GUI gui;
+    if (!testPanel())
+        return 11;
+    std::unique_ptr<AudioProcessor> p(createPluginFilter());
+    p->prepareToPlay(48000, 512);
+    std::unique_ptr<AudioProcessorEditor> ui(p->createEditorIfNeeded());
+    auto snap = ui->createComponentSnapshot(ui->getLocalBounds());
+    FileOutputStream out(File::getCurrentWorkingDirectory().getChildFile("plugin/Preview.png"));
+    out.setPosition(0);
+    out.truncate();
+    if (!PNGImageFormat().writeImageToStream(snap, out))
+        return 1;
+    auto render = [&]() {
+        AudioBuffer<float> b(2, 512);
+        MidiBuffer m;
+        m.addEvent(MidiMessage::noteOn(1, 36, 1.f), 0);
+        p->reset();
+        p->processBlock(b, m);
+        return MemoryBlock(b.getReadPointer(0), 512 * sizeof(float));
+    };
+    auto dry = render();
+    if (argc > 1) {
+        auto *drop = dynamic_cast<FileDragAndDropTarget *>(ui.get());
+        if (!drop)
+            return 2;
+        drop->filesDropped({File::getCurrentWorkingDirectory().getChildFile(argv[1]).getFullPathName()}, 10,
+                           200);
+        auto wet = render();
+        if (dry == wet)
+            return 3;
+        MemoryBlock bytes;
+        p->getStateInformation(bytes);
+        ui.reset();
+        p.reset(createPluginFilter());
+        p->prepareToPlay(48000, 512);
+        p->setStateInformation(bytes.getData(), (int)bytes.getSize());
+        if (render() != wet)
+            return 4;
+        std::cout << "Embedded source roundtrip OK\n";
+    }
+    for (int i = 0; i < 6; i++) {
+        p->setCurrentProgram(i);
+        if (render() == MemoryBlock(512 * sizeof(float), true))
+            return 5;
+    }
+}

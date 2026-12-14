@@ -1,0 +1,58 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust DSP and CLI
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: cargo +stable fmt --all -- --check
+      - run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - run: cargo +stable test --locked --release
+
+  vst3:
+    name: VST3 and editor on macOS
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare Apple Silicon toolchain
+        run: |
+          test "$(uname -m)" = arm64
+          rustup toolchain install stable --profile minimal
+          rustup override set stable
+          command -v ninja || brew install ninja
+          cmake --version
+      - name: Build, sign and test the VST3
+        run: ./plugin/build.sh
+      - name: Check embedded WAV recall and packaging
+        run: |
+          target/release/kick synth --rate 44100 --end-freq 61 -o target/fixture.wav
+          target/vst/Inspect target/fixture.wav
+          codesign --verify --strict --deep "dist/Phosphor Kick.vst3"
+          ditto -c -k --keepParent "dist/Phosphor Kick.vst3" dist/Phosphor-Kick-arm64.zip
+          unzip -t dist/Phosphor-Kick-arm64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Phosphor-Kick-macOS-arm64
+          path: dist/Phosphor-Kick-arm64.zip
+          if-no-files-found: error
+          retention-days: 14
