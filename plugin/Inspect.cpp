@@ -1,9 +1,12 @@
+#include "Bank.h"
 #include "TestPanel.h"
 #include <iostream>
 #include <juce_audio_processors/juce_audio_processors.h>
 using namespace juce;
 int main(int argc, char **argv) {
     ScopedJuceInitialiser_GUI gui;
+    if (argc == 3 && String(argv[1]) == "--bank")
+        return makeBank(File::getCurrentWorkingDirectory().getChildFile(argv[2])) ? 0 : 12;
     if (!testPanel())
         return 11;
     std::unique_ptr<AudioProcessor> p(createPluginFilter());

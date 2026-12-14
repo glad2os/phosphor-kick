@@ -16,6 +16,21 @@ A monophonic kick drum synthesizer for macOS. Play it as a VST3 instrument or re
 
 The plug-in targets Apple Silicon and macOS 13 or later. Builds are ad-hoc signed for development and have no Apple notarization. macOS may block downloaded builds. You can build locally from source.
 
+## Vol. 1 · 24 additional presets
+
+[Browse the bank](presets/Vol1) and open a `.pkick` file with **Load** in version 1.1. You can also copy the entire Vol1 folder into `~/Music/Phosphor Kick/Presets/`. Each preset uses the internal synth. **End** starts locked for Randomize, so the tail stays in tune as you explore variations.
+
+| Style | Patches | Preview tempo |
+|---|---|---:|
+| Drum & bass | Razor Wire, Ghost Step, Pressure, Jungle Wood | 174 BPM |
+| Techno & Schranz | Forge, Tunnel, Rivet, Furnace | 155 BPM |
+| House & garage | Velvet, Jack, Shuffle, Sundown | 126 BPM |
+| Hip-hop & trap | Long Wave, Charcoal, Dust Break, Pocket | 90 BPM |
+| Trance & hard dance | Orbit, Acid Pulse, Redline, Reverse Arc | 145 BPM |
+| Downtempo & experimental | Felt, Water Drop, Hollow Log, Deep Space | 96 BPM |
+
+After building the plug-in, run `target/vst/Inspect --bank target/Vol1` with a fresh output directory to recreate the bank and render 24 WAV one-shots. The [patch definitions](plugin/Bank.h) use the parameter order in [Kick.h](plugin/Kick.h).
+
 ## Shape the sound
 
 - Start with a sine oscillator and a synthesized transient. Drop a WAV on **Source** to extract a wavetable or on **Layer** for a separate attack. The project embeds both files, up to 16 MiB each.

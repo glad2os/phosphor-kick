@@ -47,6 +47,9 @@ jobs:
         run: |
           target/release/kick synth --rate 44100 --end-freq 61 -o target/fixture.wav
           target/vst/Inspect target/fixture.wav
+          target/vst/Inspect --bank target/Vol1
+          test "$(find target/Vol1 -name '*.pkick' | wc -l)" -eq 24
+          test "$(find target/Vol1 -name '*.wav' | wc -l)" -eq 24
           codesign --verify --strict --deep "dist/Phosphor Kick.vst3"
           ditto -c -k --keepParent "dist/Phosphor Kick.vst3" dist/Phosphor-Kick-arm64.zip
           unzip -t dist/Phosphor-Kick-arm64.zip
