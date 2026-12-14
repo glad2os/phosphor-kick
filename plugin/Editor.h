@@ -13,10 +13,12 @@ struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget 
     String names[2], notice;
     std::unique_ptr<FileChooser> picker;
 #include "Entry.h"
+#include "Library.h"
 #include "Tools.h"
     Panel(Kick &processor) : AudioProcessorEditor(processor), k(processor) {
         setOpaque(true);
         initEntry();
+        library.init(libraryPref(), home("Presets"));
         resizePanel();
         timerCallback();
         startTimerHz(20);
@@ -27,6 +29,11 @@ struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget 
     }
     void timerCallback() override {
         bool dirty = false;
+        if (library.poll()) {
+            if (notice == "SCANNING...")
+                notice = library.files.empty() ? "NO PRESETS" : String();
+            repaint();
+        }
         if (scale != k.zoom) {
             resizePanel();
             dirty = true;
@@ -183,9 +190,12 @@ struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget 
             edited |= std::abs(v[i] - defaults[i]) > specs[i].step * .51f;
         box(g, 202, 12, 22, 22, "<");
         box(g, 227, 12, 132, 22,
-            (custom ? userName.substring(0, 18).toUpperCase()
+            (custom ? userName.substring(0, 16).toUpperCase()
                     : String(current + 1).paddedLeft('0', 2) + " / " + presets[current].name) +
                 (edited ? " *" : ""));
+        g.setColour(ink);
+        for (int i = 0; i < 3; i++)
+            g.fillRect(350 + i, 22 + i, 5 - 2 * i, 1);
         box(g, 362, 12, 22, 22, ">");
         box(g, 398, 12, 92, 22, flash ? "*  HIT  *" : "> TRIGGER", !flash);
         g.setColour(ink);
@@ -246,9 +256,23 @@ struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget 
         repaint();
     }
     bool isInterestedInFileDrag(const StringArray &a) override {
-        return a.size() == 1 && a[0].endsWithIgnoreCase(".wav");
+        return a.size() == 1 && (File(a[0]).isDirectory() || a[0].endsWithIgnoreCase(".pkick") ||
+                                 a[0].endsWithIgnoreCase(".wav"));
     }
     void filesDropped(const StringArray &a, int x, int y) override {
+        if (!isInterestedInFileDrag(a))
+            return;
+        File f(a[0]);
+        if (f.isDirectory()) {
+            useFolder(f);
+            return;
+        }
+        if (f.hasFileExtension("pkick")) {
+            notice = k.openPatch(f) ? String() : "BAD PRESET";
+            timerCallback();
+            repaint();
+            return;
+        }
         import(gy(y) >= 286 && gy(y) < 315 && gx(x) >= 198 && gx(x) < 386 ? 1 : 0, File(a[0]));
     }
     void choose(int slot) {
@@ -268,17 +292,19 @@ struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget 
         int x = gx(e.x), y = gy(e.y);
         notice = String();
         if (y >= 316 && y < 335) {
-            if (x >= 10 && x < 101)
+            if (x >= 10 && x < 87)
                 mutate();
-            if (x >= 106 && x < 160)
+            if (x >= 92 && x < 137)
                 fileDialog(true);
-            if (x >= 165 && x < 219)
+            if (x >= 142 && x < 187)
                 fileDialog(false);
-            if (x >= 224 && x < 333)
+            if (x >= 192 && x < 263)
+                chooseFolder();
+            if (x >= 268 && x < 351)
                 draggingWav = true;
-            if (x >= 338 && x < 421)
+            if (x >= 356 && x < 433)
                 fileDialog(true, true);
-            if (x >= 426 && x < 490)
+            if (x >= 438 && x < 490)
                 zoomMenu();
             return;
         }
@@ -301,18 +327,10 @@ struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget 
         if (y >= 12 && y < 34) {
             if (x >= 398 && x < 490)
                 k.preview = true;
-            if (x >= 227 && x < 359) {
-                PopupMenu menu;
-                for (int i = 0; i < 6; i++)
-                    menu.addItem(i + 1, presets[i].name, true, !custom && current == i);
-                menu.showMenuAsync(PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(
-                                       localAreaToGlobal(Rectangle<int>{454, 24, 264, 44} * (scale / 100.f))),
-                                   [safe = Component::SafePointer<Panel>(this)](int id) {
-                                       if (safe && id)
-                                           safe->k.setCurrentProgram(id - 1);
-                                   });
-            } else if (x >= 202 && x < 384)
-                k.setCurrentProgram((k.program.load() + (x < 225 ? 5 : 1)) % 6);
+            if (x >= 227 && x < 359)
+                showPresets();
+            else if (x >= 202 && x < 384)
+                stepPatch(x < 225 ? -1 : 1);
         }
         if (y >= 180 && y < 200 && x >= 10 && x < 490) {
             page = (x - 10) / 161;

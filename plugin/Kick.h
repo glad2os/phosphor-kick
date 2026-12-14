@@ -1,6 +1,7 @@
 #pragma once
 #include "BinaryData.h"
 #include "Font.h"
+#include <future>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 using namespace juce;
@@ -219,6 +220,7 @@ struct Kick final : AudioProcessor {
         if (!load(std::move(a), rate))
             return false;
         program = jlimit(0, 5, int(t["patch"]));
+        patchFile = File();
         readUi(t);
         state.replaceState(t);
         return true;

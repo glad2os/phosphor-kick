@@ -12,6 +12,12 @@ int main(int argc, char **argv) {
     std::unique_ptr<AudioProcessor> p(createPluginFilter());
     p->prepareToPlay(48000, 512);
     std::unique_ptr<AudioProcessorEditor> ui(p->createEditorIfNeeded());
+    auto &panel = dynamic_cast<Panel &>(*ui);
+    panel.library.use(File::getCurrentWorkingDirectory().getChildFile("presets/Vol1"));
+    while (panel.library.pending.valid()) {
+        panel.library.pending.wait();
+        panel.timerCallback();
+    }
     auto snap = ui->createComponentSnapshot(ui->getLocalBounds());
     FileOutputStream out(File::getCurrentWorkingDirectory().getChildFile("plugin/Preview.png"));
     out.setPosition(0);

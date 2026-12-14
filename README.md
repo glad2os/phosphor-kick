@@ -18,7 +18,7 @@ The plug-in targets Apple Silicon and macOS 13 or later. Builds are ad-hoc signe
 
 ## Vol. 1 · 24 additional presets
 
-[Browse the bank](presets/Vol1) and open a `.pkick` file with **Load** in version 1.1. You can also copy the entire Vol1 folder into `~/Music/Phosphor Kick/Presets/`. Each preset uses the internal synth. **End** starts locked for Randomize, so the tail stays in tune as you explore variations.
+[Browse the bank](presets/Vol1) and open a `.pkick` file with **Load** in version 1.1. In version 1.2, click **Folder** or drop the entire Vol1 folder onto the editor. Click the preset name to browse all subfolders, or use the arrows to step through the bank. Choose **Refresh** after adding files in Finder. The default folder is `~/Music/Phosphor Kick/Presets/`. Each preset uses the internal synth. **End** starts locked for Randomize, so the tail stays in tune as you explore variations.
 
 | Style | Patches | Preview tempo |
 |---|---|---:|

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(PhosphorKick VERSION 1.1.0 LANGUAGES C CXX OBJC OBJCXX)
+project(PhosphorKick VERSION 1.2.0 LANGUAGES C CXX OBJC OBJCXX)
 set(CMAKE_CXX_STANDARD 17)
 set(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
 add_subdirectory("${ROOT}/target/vendor/JUCE" JUCE)

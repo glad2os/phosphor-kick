@@ -27,6 +27,79 @@ static bool testPanel() {
     auto key = [&](int code, int modifiers = 0) {
         ui.input.keyPressed(KeyPress(code, ModifierKeys(modifiers), 0));
     };
+    // No OS dialogs or writes to the user's remembered folder in these tests.
+    auto root = File::getCurrentWorkingDirectory().getChildFile("presets/Vol1");
+    auto waitScan = [&] {
+        while (ui.library.pending.valid()) {
+            ui.library.pending.wait();
+            ui.timerCallback();
+        }
+    };
+    ui.library.use(root);
+    waitScan();
+    auto &files = ui.library.files;
+    REQUIRE(files.size() == 24);
+    REQUIRE(files.front().getFileName() == "01 Razor Wire.pkick");
+    REQUIRE(files.back().getFileName() == "24 Deep Space.pkick");
+    REQUIRE(ui.isInterestedInFileDrag({root.getFullPathName()}));
+    REQUIRE(ui.isInterestedInFileDrag({files.front().getFullPathName()}));
+    {
+        auto menu = ui.presetMenu(files);
+        int count = 0, ticks = 0;
+        for (PopupMenu::MenuItemIterator it(menu); it.next();) {
+            auto &item = it.getItem();
+            if (item.itemID >= 10) {
+                count++;
+                if (item.isTicked)
+                    ticks++;
+            }
+        }
+        REQUIRE(count == 30 && ticks == 1);
+    }
+    for (int i = 1; i <= 30; i++) {
+        click(372, 22);
+        REQUIRE(ui.selectedIndex(files) == i % 30);
+    }
+    click(210, 22);
+    REQUIRE(p.custom && p.patchName == "24 Deep Space");
+    click(372, 22);
+    REQUIRE(!p.custom && p.program == 0);
+    {
+        auto dir = File::getCurrentWorkingDirectory().getChildFile("target");
+        TemporaryFile pref(dir.getChildFile("Library.txt"));
+        REQUIRE(ui.library.remember(pref.getFile()));
+        ui.library.init(pref.getFile(), dir);
+        waitScan();
+        REQUIRE(ui.library.folder == root && files.size() == 24);
+        TemporaryFile tmp(dir.getChildFile("test-folder"));
+        auto folder = tmp.getFile();
+        REQUIRE(folder.createDirectory().wasOk());
+        ui.library.use(folder);
+        waitScan();
+        REQUIRE(files.empty());
+        auto a = folder.getChildFile("A/Example.pkick"), b = folder.getChildFile("B/Example.pkick");
+        REQUIRE(a.getParentDirectory().createDirectory().wasOk());
+        REQUIRE(b.getParentDirectory().createDirectory().wasOk());
+        REQUIRE(p.savePatch(a));
+        p.setCurrentProgram(1);
+        REQUIRE(p.savePatch(b));
+        REQUIRE(folder.getChildFile("Invalid.pkick").replaceWithText("not a preset"));
+        ui.library.refresh();
+        waitScan();
+        REQUIRE(files.size() == 3);
+        REQUIRE(ui.selectedIndex(files) == 2 + 6);
+        REQUIRE(ui.selectPatch(7, files) && ui.selectedIndex(files) == 7);
+        auto unchanged = p.values();
+        REQUIRE(!ui.selectPatch(6, files) && p.values() == unchanged);
+        REQUIRE(ui.selectPatch(8, files) && ui.selectedIndex(files) == 8);
+        REQUIRE(a.deleteFile() && b.deleteFile() && a.getParentDirectory().deleteFile() &&
+                b.getParentDirectory().deleteFile() && folder.getChildFile("Invalid.pkick").deleteFile());
+        ui.library.use(root);
+        waitScan();
+        p.setCurrentProgram(0);
+        ui.timerCallback();
+    }
+    std::cout << "Preset library: all 30 entries, navigation, duplicate names, invalid files and recall OK\n";
     click(210, 55);
     REQUIRE(p.pitchView);
     REQUIRE(picture("plugin/Pitch.png"));
@@ -63,7 +136,7 @@ static bool testPanel() {
     key(KeyPress::returnKey);
     p.zoom = 100;
     ui.timerCallback();
-    click(45,190);
+    click(45, 190);
     click(460, 272);
     ui.input.setText("-6.5", false);
     REQUIRE(picture("target/Entry.png"));

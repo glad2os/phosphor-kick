@@ -3,6 +3,7 @@ static constexpr int defaultLocks = (1 << 7) | (1 << 21) | (1 << 22) | (1 << 23)
 std::atomic<int> locks{defaultLocks}, zoom{100};
 std::atomic<bool> custom{false}, pitchView{false};
 String patchName;
+File patchFile;
 Values reference{};
 
 void changed() { updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true)); }
@@ -10,7 +11,10 @@ void writeUi(ValueTree &t) {
     t.setProperty("locks", locks.load(), nullptr);
     t.setProperty("zoom", zoom.load(), nullptr);
     t.setProperty("pitchView", pitchView.load(), nullptr);
-    if(custom) t.setProperty("custom",patchName,nullptr); else t.removeProperty("custom",nullptr);
+    if (custom)
+        t.setProperty("custom", patchName, nullptr);
+    else
+        t.removeProperty("custom", nullptr);
     if (custom)
         for (int i = 0; i < 24; i++)
             t.setProperty("base" + String(i), reference[i], nullptr);
@@ -41,6 +45,7 @@ bool savePatch(const File &file) {
     {
         const ScopedLock guard(assetLock);
         patchName = name;
+        patchFile = file;
         reference = snap;
         custom = true;
     }
@@ -67,6 +72,10 @@ bool openPatch(const File &file) {
     t.setProperty("custom", file.getFileNameWithoutExtension(), nullptr);
     if (!restore(t))
         return false;
+    {
+        const ScopedLock guard(assetLock);
+        patchFile = file;
+    }
     changed();
     return true;
 }

@@ -77,7 +77,7 @@ String fileStem() const {
                                      " " + displayValue(3, v[3]));
 }
 void fileDialog(bool save, bool audio = false) {
-    File dir = home(audio ? "Renders" : "Presets");
+    File dir = audio ? home("Renders") : library.folder;
     if (dir.createDirectory().failed()) {
         notice = "FOLDER ERROR";
         repaint();
@@ -106,6 +106,8 @@ void fileDialog(bool save, bool audio = false) {
                 }
             }
             bool ok = audio ? safe->writeWav(f) : save ? safe->k.savePatch(f) : safe->k.openPatch(f);
+            if (ok && save && !audio)
+                safe->library.refresh();
             safe->notice = ok ? String() : "FILE ERROR";
             safe->timerCallback();
             safe->repaint();
@@ -182,10 +184,12 @@ void moveNode(int x, int y) {
     repaint();
 }
 void drawTools(Graphics &g) {
-    box(g, 10, 316, 91, 19, "RANDOMIZE");
-    box(g, 106, 316, 54, 19, "SAVE");
-    box(g, 165, 316, 54, 19, "LOAD");
-    box(g, 224, 316, 109, 19, "DRAG WAV  >>", true);
-    box(g, 338, 316, 83, 19, "EXPORT WAV");
-    box(g, 426, 316, 64, 19, String(scale) + "%");
+    box(g, 10, 316, 77, 19, "RANDOMIZE");
+    box(g, 92, 316, 45, 19, "SAVE");
+    box(g, 142, 316, 45, 19, "LOAD");
+    box(g, 192, 316, 71, 19,
+        library.pending.valid() ? String("SCAN...") : "FOLDER " + String((int)library.files.size()));
+    box(g, 268, 316, 83, 19, "DRAG WAV >>", true);
+    box(g, 356, 316, 77, 19, "EXPORT WAV");
+    box(g, 438, 316, 52, 19, String(scale) + "%");
 }
