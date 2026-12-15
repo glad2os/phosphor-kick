@@ -52,6 +52,8 @@ int main(int argc, char **argv) {
     if (argc == 4) {
         File f = File::getCurrentWorkingDirectory().getChildFile(argv[3]);
         auto read = String(argv[2]) == "--read";
+        if (!read && String(argv[2]) != "--write")
+            return 15;
         if (read) {
             MemoryBlock saved;
             if (!f.loadFileAsData(saved))

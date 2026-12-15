@@ -1,16 +1,12 @@
-static constexpr int H = 344;
-int node = -1, side = -1, scale = 0;
-float span = 60;
-bool draggingWav = false, custom = false;
-String userName;
-Values defaults{};
-int gx(int x) const { return roundToInt(500.f * x / getWidth()); }
-int gy(int y) const { return roundToInt(float(H) * y / getHeight()); }
-void resizePanel() {
+#include "Editor.h"
+using namespace juce;
+int Panel::gx(int x) const { return roundToInt(500.f * x / getWidth()); }
+int Panel::gy(int y) const { return roundToInt(float(H) * y / getHeight()); }
+void Panel::resizePanel() {
     scale = k.zoom.load();
     setSize(10 * scale, H * scale / 50);
 }
-void zoomMenu() {
+void Panel::zoomMenu() {
     PopupMenu menu;
     for (int z : {75, 100, 125, 150})
         menu.addItem(z, String(z) + "%", true, z == scale);
@@ -20,29 +16,28 @@ void zoomMenu() {
                            if (safe && id) {
                                safe->k.zoom = id;
                                safe->resizePanel();
-                               safe->k.changed();
                            }
                        });
 }
-void setActual(int i, float value) {
+void Panel::setActual(int i, float value) {
     auto *p = k.state.getParameter(specs[i].id);
     p->setValueNotifyingHost(p->convertTo0to1(jlimit(specs[i].min, specs[i].max, value)));
 }
-void mutate() {
+void Panel::mutate() {
     Random rng;
     const float widths[] = {65, 38, 26, 8,  14, 65, .32f, 3,    60,   35, 3, 48,
                             30, 3,  5,  12, 2,  4,  50,   .22f, .13f, 1,  1, .12f};
     auto base = k.values();
-    for (int i = 0; i < 24; i++) {
+    for (int i = 0; i < paramCount; i++) {
         if (k.locks.load() & (1 << i))
             continue;
         float value = base[i] + (rng.nextFloat() * 2 - 1) * widths[i];
-        if (i == 21)
+        if (i == param::quality)
             value = rng.nextInt(3);
-        if (i == 22)
+        if (i == param::sync)
             value = rng.nextInt(2);
-        if (i == 11 && base[i] == 0)
-            value = base[5] * (.55f + .3f * rng.nextFloat());
+        if (i == param::cut && base[i] == 0)
+            value = base[param::length] * (.55f + .3f * rng.nextFloat());
         auto *p = k.state.getParameter(specs[i].id);
         p->beginChangeGesture();
         setActual(i, value);
@@ -50,12 +45,12 @@ void mutate() {
     }
     timerCallback();
 }
-File home(const String &name) {
+File Panel::home(const String &name) {
     return File::getSpecialLocation(File::userMusicDirectory)
         .getChildFile("Phosphor Kick")
         .getChildFile(name);
 }
-bool writeWav(const File &file) {
+bool Panel::writeWav(const File &file) {
     timerCallback();
     if (wave.empty())
         return false;
@@ -72,11 +67,11 @@ bool writeWav(const File &file) {
     writer.reset();
     return file.replaceWithData(data.getData(), data.getSize());
 }
-String fileStem() const {
+String Panel::fileStem() const {
     return File::createLegalFileName("Phosphor Kick " + (custom ? userName : String(presets[current].name)) +
-                                     " " + displayValue(3, v[3]));
+                                     " " + displayValue(param::end, v[param::end]));
 }
-void fileDialog(bool save, bool audio = false) {
+void Panel::fileDialog(bool save, bool audio) {
     File dir = audio ? home("Renders") : library.folder;
     if (dir.createDirectory().failed()) {
         notice = "FOLDER ERROR";
@@ -105,15 +100,16 @@ void fileDialog(bool save, bool audio = false) {
                     return;
                 }
             }
-            bool ok = audio ? safe->writeWav(f) : save ? safe->k.savePatch(f) : safe->k.openPatch(f);
+            bool ok = audio ? safe->writeWav(f) : save ? safe->k.savePatch(f) : safe->loadPreset(f);
             if (ok && save && !audio)
                 safe->library.refresh();
-            safe->notice = ok ? String() : "FILE ERROR";
+            if (save || audio)
+                safe->notice = ok ? String() : "FILE ERROR";
             safe->timerCallback();
             safe->repaint();
         });
 }
-void dragOut() {
+void Panel::dragOut() {
     auto dir = home("Renders");
     auto f = dir.getNonexistentChildFile(fileStem(), ".wav", false);
     if (dir.createDirectory().failed() || !writeWav(f)) {
@@ -126,12 +122,16 @@ void dragOut() {
         notice = "DRAG FAILED";
     repaint();
 }
-float timeAt(int i) const { return i == 0 ? 0.f : i == 3 ? v[4] : v[4] * v[13 + i] / 100.f; }
-Point<int> handleAt(int i) const {
+float Panel::timeAt(int i) const {
+    return i == param::start ? 0.f
+           : i == param::end ? v[param::sweep]
+                             : v[param::sweep] * v[param::point_a + i - 1] / 100.f;
+}
+Point<int> Panel::handleAt(int i) const {
     return {162 + roundToInt(314 * timeAt(i) / span),
             159 - roundToInt(83 * std::log(v[i] / 20.f) / std::log(35.f))};
 }
-void drawPitch(Graphics &g) {
+void Panel::drawPitch(Graphics &g) {
     auto prev = handleAt(0);
     for (int i = 1; i <= 3; i++) {
         auto pt = handleAt(i);
@@ -157,7 +157,7 @@ void drawPitch(Graphics &g) {
             g.fillRect(p.x - 2, p.y - 2, 5, 5);
     }
 }
-void startNode(int x, int y) {
+void Panel::startNode(int x, int y) {
     int best = 121;
     for (int i = 0; i < 4; i++) {
         auto d = handleAt(i).getDistanceSquaredFrom({x, y});
@@ -174,22 +174,26 @@ void startNode(int x, int y) {
             k.state.getParameter(specs[i].id)->beginChangeGesture();
     repaint();
 }
-void moveNode(int x, int y) {
+void Panel::moveNode(int x, int y) {
     setActual(node, 20.f * std::pow(35.f, (159 - jlimit(76, 159, y)) / 83.f));
     if (side != -1) {
         float t = span * (x - 162) / 314.f;
-        setActual(side, side == 4 ? t : 100.f * t / v[4]);
+        setActual(side, side == 4 ? t : 100.f * t / v[param::sweep]);
     }
     timerCallback();
     repaint();
 }
-void drawTools(Graphics &g) {
-    box(g, 10, 316, 77, 19, "RANDOMIZE");
-    box(g, 92, 316, 45, 19, "SAVE");
-    box(g, 142, 316, 45, 19, "LOAD");
-    box(g, 192, 316, 71, 19,
-        library.pending.valid() ? String("SCAN...") : "FOLDER " + String((int)library.files.size()));
-    box(g, 268, 316, 83, 19, "DRAG WAV >>", true);
-    box(g, 356, 316, 77, 19, "EXPORT WAV");
-    box(g, 438, 316, 52, 19, String(scale) + "%");
+void Panel::drawTools(Graphics &g) {
+    const String labels[toolCount] = {"RANDOMIZE",
+                                      "SAVE",
+                                      "LOAD",
+                                      library.pending.valid() ? String("SCAN...")
+                                                              : "FOLDER " + String((int)library.files.size()),
+                                      "DRAG WAV >>",
+                                      "EXPORT WAV",
+                                      String(scale) + "%"};
+    for (int i = 0; i < toolCount; i++) {
+        auto r = tools[i];
+        box(g, r.getX(), r.getY(), r.getWidth(), r.getHeight(), labels[i], i == dragTool);
+    }
 }

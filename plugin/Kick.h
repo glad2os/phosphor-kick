@@ -1,16 +1,15 @@
 #pragma once
-#include "BinaryData.h"
-#include "Font.h"
-#include <future>
+#include "StateReader.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_processors/juce_audio_processors.h>
-using namespace juce;
+struct Hit;
 extern "C" {
 struct Engine;
 Engine *pk_new(uint32_t, const void *, size_t, const void *, size_t);
 void pk_free(Engine *);
+void pk_transfer(Engine *, const Engine *);
 void pk_reset(Engine *);
-size_t pk_hit(Engine *, const float *, float, float);
+size_t pk_hit(Engine *, const Hit *, float, float, bool);
 void pk_render(Engine *, float *, size_t);
 }
 using Handle = std::unique_ptr<Engine, decltype(&pk_free)>;
@@ -19,16 +18,35 @@ struct Spec {
     const char *unit;
     float min, max, step;
 };
+// Host IDs, UI indices and both sides of the Rust ABI share one field list.
+namespace param {
+enum Index {
+#define PK_PARAM(field, ...) field,
+#include "Parameters.def"
+#undef PK_PARAM
+    count
+};
+} // namespace param
+inline constexpr int paramCount = param::count;
 inline constexpr Spec specs[] = {
-    {"Start", "HZ", 80, 700, 1},  {"Punch", "HZ", 40, 380, 1},   {"Bend", "HZ", 25, 240, 1},
-    {"End", "HZ", 20, 160, .1},   {"Sweep", "MS", 5, 160, 1},    {"Length", "MS", 35, 1500, 1},
-    {"Click", "", 0, 2, .01},     {"Output", "DB", -48, 0, .5},  {"Phase", "DEG", 0, 360, 1},
-    {"Body", "HZ", 40, 400, 1},   {"Boost", "DB", -18, 18, .1},  {"Cut", "MS", 0, 750, 1},
-    {"Lowcut", "HZ", 50, 500, 1}, {"Attack", "DB", -18, 18, .1}, {"Point A", "%", 3, 24, 1},
-    {"Point B", "%", 25, 95, 1},  {"Sub", "DB", 0, 30, .1},      {"Drive", "DB", 0, 30, .1},
-    {"Split", "HZ", 60, 500, 1},  {"Bias", "", -1, 1, .01},      {"Rumble", "", 0, 1, .01},
-    {"Quality", "", 0, 2, 1},     {"Sync", "", 0, 1, 1},         {"Beats", "", .125, 2, .005}};
-using Values = std::array<float, 24>;
+#define PK_PARAM(field, ...) {__VA_ARGS__},
+#include "Parameters.def"
+#undef PK_PARAM
+};
+using Values = std::array<float, paramCount>;
+struct Hit {
+#define PK_PARAM(field, ...) float field;
+#include "Parameters.def"
+#undef PK_PARAM
+};
+static_assert(sizeof(Hit) == sizeof(float) * paramCount);
+inline Hit makeHit(const Values &v) {
+    return {
+#define PK_PARAM(field, ...) v[param::field],
+#include "Parameters.def"
+#undef PK_PARAM
+    };
+}
 struct Patch {
     const char *name;
     Values v;
@@ -46,74 +64,83 @@ inline constexpr Patch presets[] = {
      {255, 151, 72, 46.2, 64, 379, 1.3, -5, 0, 110, 0, 0, 125, 2, 9, 32, 3, 19, 125, .55, .62, 1, 1, .98}},
     {"SUB 808",
      {118, 90, 54, 41.2, 81, 1050, .1, -4, 0, 85, 0, 0, 125, 0, 10, 38, 1, 2, 130, 0, 0, 0, 0, 1}}};
-inline String displayValue(int i, float v) {
-    if (i == 21)
-        return String(1 << jlimit(0, 2, roundToInt(v))) + "X";
-    if (i == 22)
+inline constexpr int factoryCount = (int)std::size(presets);
+inline juce::String displayValue(int i, float v) {
+    if (i == param::quality)
+        return juce::String(1 << juce::jlimit(0, 2, juce::roundToInt(v))) + "X";
+    if (i == param::sync)
         return v > .5f ? "ON" : "OFF";
-    if (i == 11 && v == 0)
+    if (i == param::cut && v == 0)
         return "OFF";
-    return String(v, i == 23 ? 3 : specs[i].step < .1f ? 2 : specs[i].step < 1 ? 1 : 0) + specs[i].unit;
+    return juce::String(v, i == param::beats     ? 3
+                           : specs[i].step < .1f ? 2
+                           : specs[i].step < 1   ? 1
+                                                 : 0) +
+           specs[i].unit;
 }
 struct Assets {
-    MemoryBlock audio[2];
-    String label[2] = {"SINE", "NONE"};
+    juce::MemoryBlock audio[2];
+    juce::String label[2] = {"SINE", "NONE"};
     Handle make(int rate) const {
         return Handle(
             pk_new(rate, audio[0].getData(), audio[0].getSize(), audio[1].getData(), audio[1].getSize()),
             pk_free);
     }
 };
-struct Kick final : AudioProcessor {
-    static AudioProcessorValueTreeState::ParameterLayout layout() {
-        AudioProcessorValueTreeState::ParameterLayout l;
-        for (int i = 0; i < 24; i++) {
+struct Kick final : juce::AudioProcessor {
+    static juce::AudioProcessorValueTreeState::ParameterLayout layout() {
+        juce::AudioProcessorValueTreeState::ParameterLayout l;
+        for (int i = 0; i < paramCount; i++) {
             auto s = specs[i];
-            auto attr = AudioParameterFloatAttributes().withStringFromValueFunction(
+            auto attr = juce::AudioParameterFloatAttributes().withStringFromValueFunction(
                 [i](float x, int) { return displayValue(i, x); });
-            l.add(std::make_unique<AudioParameterFloat>(ParameterID{s.id, 1}, s.id,
-                                                        NormalisableRange<float>(s.min, s.max, s.step),
-                                                        presets[0].v[i], attr));
+            l.add(std::make_unique<juce::AudioParameterFloat>(
+                juce::ParameterID{s.id, 1}, s.id, juce::NormalisableRange<float>(s.min, s.max, s.step),
+                presets[0].v[i], attr));
         }
         return l;
     }
-    AudioProcessorValueTreeState state{*this, nullptr, "PhosphorKick", layout()};
-    std::array<std::atomic<float> *, 24> params;
+    juce::AudioProcessorValueTreeState state{*this, nullptr, "PhosphorKick", layout()};
+    std::array<std::atomic<float> *, paramCount> params;
     std::atomic<int> program{0}, hits{0}, revision{0}, rate{48000};
-    std::atomic<bool> preview{false};
+    std::atomic<bool> preview{false}, legacyCut{false};
+    std::atomic<int> failures{0};
     std::atomic<float> bpm{120};
-    CriticalSection assetLock;
+    juce::CriticalSection assetLock;
     Assets assets;
     Handle engine{nullptr, pk_free};
-    Kick() : AudioProcessor(BusesProperties().withOutput("Out", AudioChannelSet::stereo(), true)) {
-        for (int i = 0; i < 24; i++)
+    Kick()
+        : juce::AudioProcessor(BusesProperties().withOutput("Out", juce::AudioChannelSet::stereo(), true)) {
+        for (int i = 0; i < paramCount; i++)
             params[i] = state.getRawParameterValue(specs[i].id);
     }
     Values values() const {
         Values v;
-        for (int i = 0; i < 24; i++)
+        for (int i = 0; i < paramCount; i++)
             v[i] = params[i]->load();
         return v;
     }
     bool load(Assets next, int sr) {
-        const ScopedLock l(assetLock);
+        const juce::ScopedLock l(assetLock);
         auto fresh = next.make(sr);
         if (!fresh)
             return false;
         assets = std::move(next);
         {
-            const ScopedLock guard(getCallbackLock());
+            const juce::ScopedLock guard(getCallbackLock());
+            if (engine)
+                pk_transfer(fresh.get(), engine.get());
             engine.swap(fresh);
         }
         rate = sr;
         revision++;
         return true;
     }
-    bool change(int slot, const File &f) {
-        const ScopedLock l(assetLock);
+    bool change(int slot, const juce::File &f) {
+        const juce::ScopedLock l(assetLock);
         Assets next = assets;
         next.audio[slot].reset();
-        if (f != File()) {
+        if (f != juce::File()) {
             if (f.getSize() <= 0 || f.getSize() > 16 * 1024 * 1024 || !f.loadFileAsData(next.audio[slot]))
                 return false;
             next.label[slot] = f.getFileNameWithoutExtension();
@@ -125,22 +152,30 @@ struct Kick final : AudioProcessor {
         return true;
     }
     void prepareToPlay(double sr, int) override {
-        const ScopedLock l(assetLock);
-        load(assets, jlimit(8000, 384000, roundToInt(sr)));
+        const juce::ScopedLock l(assetLock);
+        const int requested = juce::jlimit(8000, 384000, juce::roundToInt(sr));
+        if (!load(assets, requested)) {
+            Handle old(nullptr, pk_free);
+            const juce::ScopedLock guard(getCallbackLock());
+            engine.swap(old);
+            rate = requested;
+            revision++;
+        }
     }
     void releaseResources() override { reset(); }
     void reset() override {
+        const juce::ScopedLock guard(getCallbackLock());
         if (engine)
             pk_reset(engine.get());
         preview = false;
     }
     bool isBusesLayoutSupported(const BusesLayout &l) const override {
         return l.getMainInputChannelSet().isDisabled() &&
-               (l.getMainOutputChannelSet() == AudioChannelSet::stereo() ||
-                l.getMainOutputChannelSet() == AudioChannelSet::mono());
+               (l.getMainOutputChannelSet() == juce::AudioChannelSet::stereo() ||
+                l.getMainOutputChannelSet() == juce::AudioChannelSet::mono());
     }
-    void processBlock(AudioBuffer<float> &buffer, MidiBuffer &midi) override {
-        ScopedNoDenormals noDenormals;
+    void processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBuffer &midi) override {
+        juce::ScopedNoDenormals noDenormals;
         buffer.clear();
         int n = buffer.getNumSamples();
         if (!engine || !n || buffer.getNumChannels() == 0) {
@@ -150,7 +185,7 @@ struct Kick final : AudioProcessor {
         if (auto *ph = getPlayHead())
             if (auto pos = ph->getPosition())
                 if (auto t = pos->getBpm())
-                    bpm = jlimit(30.f, 400.f, (float)*t);
+                    bpm = juce::jlimit(30.f, 400.f, (float)*t);
         int cursor = 0;
         auto render = [&](int end) {
             if (end > cursor) {
@@ -159,8 +194,11 @@ struct Kick final : AudioProcessor {
             }
         };
         auto hit = [&](float v) {
-            pk_hit(engine.get(), values().data(), bpm, v);
-            hits++;
+            auto settings = makeHit(values());
+            if (pk_hit(engine.get(), &settings, bpm, v, legacyCut))
+                hits++;
+            else
+                failures++;
         };
         if (preview.exchange(false))
             hit(1);
@@ -169,11 +207,11 @@ struct Kick final : AudioProcessor {
                 continue;
             int kind = ev.data[0] & 240;
             if (kind == 144 && ev.data[2]) {
-                render(jlimit(cursor, n, ev.samplePosition));
+                render(juce::jlimit(cursor, n, ev.samplePosition));
                 hit(ev.data[2] / 127.f);
             }
             if (kind == 176 && (ev.data[1] == 120 || ev.data[1] == 123)) {
-                render(jlimit(cursor, n, ev.samplePosition));
+                render(juce::jlimit(cursor, n, ev.samplePosition));
                 pk_reset(engine.get());
             }
         }
@@ -182,68 +220,115 @@ struct Kick final : AudioProcessor {
             buffer.copyFrom(1, 0, buffer, 0, 0, n);
         midi.clear();
     }
-#include "Storage.h"
-    void getStateInformation(MemoryBlock &dest) override {
+    static constexpr int formatVersion = 2;
+    static_assert(paramCount < 31);
+    static constexpr int defaultLocks =
+        (1 << param::output) | (1 << param::quality) | (1 << param::sync) | (1 << param::beats);
+    std::atomic<int> locks{defaultLocks}, zoom{100};
+    std::atomic<bool> custom{false}, pitchView{false};
+    juce::String patchName;
+    juce::File patchFile;
+    Values reference{};
+
+    void changed();
+    void writeUi(juce::ValueTree &t);
+    void readUi(const juce::ValueTree &t);
+    bool savePatch(const juce::File &file);
+    bool openPatch(const juce::File &file, bool *replaced = nullptr);
+
+    void getStateInformation(juce::MemoryBlock &dest) override {
         auto t = state.copyState();
         t.setProperty("patch", program.load(), nullptr);
-        const ScopedLock lock(assetLock);
+        const juce::ScopedLock lock(assetLock);
         writeUi(t);
         for (int i = 0; i < 2; i++) {
-            t.setProperty(i ? "extra" : "wave", var(assets.audio[i]), nullptr);
+            t.setProperty(i ? "extra" : "wave", juce::var(assets.audio[i]), nullptr);
             t.setProperty(i ? "extraName" : "waveName", assets.label[i], nullptr);
         }
-        MemoryOutputStream stream(dest, false);
+        juce::MemoryOutputStream stream(dest, false);
         t.writeToStream(stream);
     }
     void setStateInformation(const void *ptr, int bytes) override {
         if (bytes <= 0)
             return;
-        auto t = ValueTree::readFromData(ptr, (size_t)bytes);
+        auto t = StateReader::read(ptr, (size_t)bytes);
         restore(t);
     }
-    bool restore(ValueTree t) {
-        const ScopedLock guard(assetLock);
+    bool restore(juce::ValueTree t, bool *replaced = nullptr) {
+        const juce::ScopedLock guard(assetLock);
         if (!t.hasType("PhosphorKick"))
             return false;
+        // Rebuild by stable host ID. Unknown fields never reach APVTS.
+        Values known = presets[0].v;
+        std::array<bool, paramCount> seen{};
+        for (auto child : t) {
+            if (!child.hasType("PARAM") || !child["id"].isString())
+                return false;
+            for (int i = 0; i < paramCount; ++i) {
+                if (child["id"].toString() != specs[i].id)
+                    continue;
+                auto value = child["value"];
+                if (seen[i] || !(value.isDouble() || value.isInt() || value.isInt64()))
+                    return false;
+                float x = value;
+                if (!std::isfinite(x) || x < specs[i].min - .001f || x > specs[i].max + .001f)
+                    return false;
+                known[i] = x;
+                seen[i] = true;
+                break;
+            }
+        }
+        if (std::none_of(seen.begin(), seen.end(), [](bool b) { return b; }))
+            return false;
+        juce::ValueTree clean("PhosphorKick");
+        for (int i = 0; i < paramCount; ++i)
+            clean.appendChild(juce::ValueTree("PARAM", {{"id", specs[i].id}, {"value", known[i]}}), nullptr);
         Assets a;
+        bool swapped = false;
         for (int i = 0; i < 2; i++) {
             auto key = i ? "extra" : "wave";
             auto data = t.getProperty(key);
+            if (!data.isVoid() && !data.isBinaryData())
+                return false;
             if (auto *block = data.getBinaryData()) {
                 if (block->getSize() > 16 * 1024 * 1024)
                     return false;
                 a.audio[i] = *block;
             }
             a.label[i] = t.getProperty(i ? "extraName" : "waveName", a.label[i]).toString();
-            t.removeProperty(key, nullptr);
+            swapped |= assets.audio[i].getSize() != 0 && assets.audio[i] != a.audio[i];
         }
         if (!load(std::move(a), rate))
             return false;
-        program = jlimit(0, 5, int(t["patch"]));
-        patchFile = File();
+        program = juce::jlimit(0, factoryCount - 1, int(t["patch"]));
+        patchFile = juce::File();
         readUi(t);
-        state.replaceState(t);
+        state.replaceState(clean);
+        if (replaced)
+            *replaced = swapped;
         return true;
     }
-    const String getName() const override { return "Phosphor Kick"; }
+    const juce::String getName() const override { return "Phosphor Kick"; }
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     double getTailLengthSeconds() const override { return 4; }
     bool hasEditor() const override { return true; }
-    AudioProcessorEditor *createEditor() override;
-    int getNumPrograms() override { return 6; }
+    juce::AudioProcessorEditor *createEditor() override;
+    int getNumPrograms() override { return factoryCount; }
     int getCurrentProgram() override { return program; }
     void setCurrentProgram(int i) override {
-        if (!isPositiveAndBelow(i, 6))
+        if (!juce::isPositiveAndBelow(i, factoryCount))
             return;
         custom = false;
+        legacyCut = false;
         program = i;
-        for (int j = 0; j < 24; j++) {
+        for (int j = 0; j < paramCount; j++) {
             auto *p = state.getParameter(specs[j].id);
             p->setValueNotifyingHost(p->convertTo0to1(presets[i].v[j]));
         }
     }
-    const String getProgramName(int i) override { return isPositiveAndBelow(i, 6) ? presets[i].name : ""; }
-    void changeProgramName(int, const String &) override {}
+    const juce::String getProgramName(int i) override {
+        return juce::isPositiveAndBelow(i, factoryCount) ? presets[i].name : "";
+    }
+    void changeProgramName(int, const juce::String &) override {}
 };
-#include "Editor.h"

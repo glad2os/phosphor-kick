@@ -1,13 +1,56 @@
-#include "Kick.h"
+#pragma once
+#include "Editor.h"
+#include <iostream>
 #define REQUIRE(x)                                                                                           \
     if (!(x)) {                                                                                              \
         std::cerr << "Test failed: " #x << " at " << __LINE__ << std::endl;                                  \
         return false;                                                                                        \
     }
-static bool testPanel() {
+static bool testPanel(bool screenshots) {
+    using namespace juce;
+    {
+        Kick state;
+        MemoryBlock bytes;
+        state.getStateInformation(bytes);
+        auto t = StateReader::read(bytes.getData(), bytes.getSize());
+        REQUIRE(int(t["formatVersion"]) == Kick::formatVersion);
+        REQUIRE(!t.hasProperty("zoom") && !t.hasProperty("pitchView"));
+        REQUIRE(!StateReader::read(bytes.getData(), bytes.getSize() - 1).isValid());
+        t.removeChild(t.getChildWithProperty("id", "Start"), nullptr);
+        t.appendChild(ValueTree("PARAM", {{"id", "Future"}, {"value", 123}}), nullptr);
+        t.getChildWithProperty("id", "End").setProperty("value", 48.f, nullptr);
+        state.setCurrentProgram(1);
+        REQUIRE(state.restore(t));
+        auto before = state.values();
+        REQUIRE(before[param::start] == presets[0].v[param::start] && before[param::end] == 48.f);
+        auto end = t.getChildWithProperty("id", "End");
+        end.setProperty("value", 800.f, nullptr);
+        REQUIRE(!state.restore(t) && state.values() == before);
+        end.appendChild(ValueTree("deep"), nullptr);
+        MemoryOutputStream nested;
+        t.writeToStream(nested);
+        REQUIRE(!StateReader::read(nested.getData(), nested.getDataSize()).isValid());
+        MemoryOutputStream many;
+        many.writeString("PhosphorKick");
+        many.writeCompressedInt(0);
+        many.writeCompressedInt(99999999);
+        REQUIRE(!StateReader::read(many.getData(), many.getDataSize()).isValid());
+        state.setStateInformation(many.getData(), (int)many.getDataSize());
+        REQUIRE(state.values() == before);
+    }
     Kick p;
     p.prepareToPlay(48000, 512);
     Panel ui(p);
+    {
+        Image glyphs(Image::RGB, 12, 11, true);
+        Graphics g(glyphs);
+        ui.label(g, 0, 0, String::fromUTF8("БЖ"));
+        bool different = false;
+        for (int x = 0; x < 6; ++x)
+            for (int y = 0; y < 11; ++y)
+                different |= glyphs.getPixelAt(x, y) != glyphs.getPixelAt(x + 6, y);
+        REQUIRE(different);
+    }
     auto picture = [&](String path) {
         FileOutputStream out(File::getCurrentWorkingDirectory().getChildFile(path));
         out.setPosition(0);
@@ -37,6 +80,8 @@ static bool testPanel() {
     };
     ui.library.use(root);
     waitScan();
+    std::atomic<bool> stop{true};
+    REQUIRE(Library::scan(root, stop).empty());
     auto &files = ui.library.files;
     REQUIRE(files.size() == 24);
     REQUIRE(files.front().getFileName() == "01 Razor Wire.pkick");
@@ -102,7 +147,7 @@ static bool testPanel() {
     std::cout << "Preset library: all 30 entries, navigation, duplicate names, invalid files and recall OK\n";
     click(210, 55);
     REQUIRE(p.pitchView);
-    REQUIRE(picture("plugin/Pitch.png"));
+    REQUIRE(picture(screenshots ? "plugin/Pitch.png" : "target/Pitch.png"));
     auto node = ui.handleAt(1);
     ui.mouseDown(mouse(node.x, node.y));
     ui.mouseDrag(mouse(node.x + 12, node.y - 6));
@@ -145,7 +190,7 @@ static bool testPanel() {
     key(KeyPress::tabKey, ModifierKeys::shiftModifier);
     REQUIRE(ui.editing == 7 && ui.page == 0);
     key(KeyPress::escapeKey);
-    for (int i = 0; i < 24; i++) {
+    for (int i = 0; i < paramCount; i++) {
         ui.startEntry(i);
         key(KeyPress::returnKey);
         REQUIRE(ui.editing == -1);

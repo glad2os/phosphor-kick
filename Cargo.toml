@@ -2,6 +2,10 @@
 name = "kick"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.87"
+
+[features]
+vst = []
 
 [dependencies]
 hound = "3.5.1"

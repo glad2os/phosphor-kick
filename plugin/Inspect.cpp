@@ -7,7 +7,8 @@ int main(int argc, char **argv) {
     ScopedJuceInitialiser_GUI gui;
     if (argc == 3 && String(argv[1]) == "--bank")
         return makeBank(File::getCurrentWorkingDirectory().getChildFile(argv[2])) ? 0 : 12;
-    if (!testPanel())
+    bool screenshots = argc == 2 && String(argv[1]) == "--screenshots";
+    if (!testPanel(screenshots))
         return 11;
     std::unique_ptr<AudioProcessor> p(createPluginFilter());
     p->prepareToPlay(48000, 512);
@@ -19,7 +20,8 @@ int main(int argc, char **argv) {
         panel.timerCallback();
     }
     auto snap = ui->createComponentSnapshot(ui->getLocalBounds());
-    FileOutputStream out(File::getCurrentWorkingDirectory().getChildFile("plugin/Preview.png"));
+    FileOutputStream out(File::getCurrentWorkingDirectory().getChildFile(screenshots ? "plugin/Preview.png"
+                                                                                     : "target/Preview.png"));
     out.setPosition(0);
     out.truncate();
     if (!PNGImageFormat().writeImageToStream(snap, out))
@@ -29,11 +31,13 @@ int main(int argc, char **argv) {
         MidiBuffer m;
         m.addEvent(MidiMessage::noteOn(1, 36, 1.f), 0);
         p->reset();
+        MidiBuffer empty;
+        p->processBlock(b, empty); // Drain the 1 ms reset ramp before comparing isolated hits.
         p->processBlock(b, m);
         return MemoryBlock(b.getReadPointer(0), 512 * sizeof(float));
     };
     auto dry = render();
-    if (argc > 1) {
+    if (argc > 1 && !screenshots) {
         auto *drop = dynamic_cast<FileDragAndDropTarget *>(ui.get());
         if (!drop)
             return 2;
@@ -44,6 +48,9 @@ int main(int argc, char **argv) {
             return 3;
         MemoryBlock bytes;
         p->getStateInformation(bytes);
+        if (panel.library.files.empty() || !panel.loadPreset(panel.library.files.front()) ||
+            panel.notice != "WAV REPLACED")
+            return 15;
         ui.reset();
         p.reset(createPluginFilter());
         p->prepareToPlay(48000, 512);
@@ -52,7 +59,7 @@ int main(int argc, char **argv) {
             return 4;
         std::cout << "Embedded source roundtrip OK\n";
     }
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < factoryCount; i++) {
         p->setCurrentProgram(i);
         if (render() == MemoryBlock(512 * sizeof(float), true))
             return 5;

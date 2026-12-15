@@ -1,6 +1,10 @@
 //! Mono kick voice. Prepare Source off the audio thread, then reuse it.
 mod dnb;
 mod fx;
+mod sample;
+pub use sample::read_mono;
+use sample::resample;
+#[cfg(feature = "vst")]
 mod vst;
 pub use dnb::Pitch;
 pub use fx::Effects;
@@ -53,7 +57,7 @@ impl Source {
         })
     }
 
-    /// Prepare a separate attack off the audio thread, with linear resampling.
+    /// Prepare a separate attack off the audio thread, with band-limited resampling.
     pub fn set_layer(
         &mut self,
         input: &[f32],
@@ -73,22 +77,20 @@ impl Source {
             return Err("silent layer");
         }
         let x = &input[input.iter().position(|v| v.abs() >= p * 0.01).unwrap()..];
-        let ratio = rate as f32 / self.rate;
-        let n = (self.rate * ms / 1000.)
-            .round()
-            .min((x.len() as f32 / ratio).floor()) as usize;
+        let mut layer = resample(
+            x,
+            rate,
+            self.rate as u32,
+            (self.rate * ms / 1000.).round() as usize,
+        );
+        let n = layer.len();
         if n < 2 {
             return Err("layer too short");
         }
-        self.layer = (0..n)
-            .map(|i| {
-                let pos = i as f32 * ratio;
-                let j = pos as usize;
-                let a = x[j];
-                let b = x.get(j + 1).copied().unwrap_or(a);
-                (a + (b - a) * pos.fract()) / p * gain * (1. - i as f32 / (n - 1) as f32).powi(2)
-            })
-            .collect();
+        for (i, v) in layer.iter_mut().enumerate() {
+            *v = *v / p * gain * (1. - i as f32 / (n - 1) as f32).powi(2);
+        }
+        self.layer = layer;
         Ok(())
     }
     /// Position is a fraction of the audio after leading silence.
@@ -112,16 +114,23 @@ impl Source {
             return Err("source too short");
         }
         let start = ((x.len() - n) as f64 * position as f64) as usize;
-        let window = &x[start..start + n];
+        let detected = sample::cycle(&x[start..], rate as usize);
+        let (offset, n) = detected.unwrap_or((0, n));
+        let window = &x[start + offset..start + offset + n];
         let scale = peak(window);
         if scale < 1e-12 {
             return Err("silent window: change --position");
         }
-        // Analyse one cycle. The strongest partial becomes the fundamental.
+        // Analyse a full cycle, tapering only the unpitched fallback window.
         let mut bins = [(0f32, 0f32); H];
         for (i, &sample) in window.iter().enumerate() {
             let (s, c) = (TAU * i as f32 / n as f32).sin_cos();
-            let y = sample / scale * (0.6 - 0.4 * c);
+            let y = sample / scale
+                * if detected.is_some() {
+                    1.
+                } else {
+                    0.6 - 0.4 * c
+                };
             let (mut a, mut b) = (s, c);
             for (u, v) in &mut bins {
                 *u += a * y;
@@ -133,7 +142,14 @@ impl Source {
         let best = (0..H)
             .max_by(|&i, &j| mag(bins[i]).total_cmp(&mag(bins[j])))
             .unwrap();
-        bins.swap(0, best);
+        if detected.is_none() || mag(bins[0]) < 0.05 * mag(bins[best]) {
+            bins.swap(0, best);
+        }
+        let phase = bins[0].1.atan2(bins[0].0);
+        for (k, (u, v)) in bins.iter_mut().enumerate().skip(1) {
+            let (s, c) = (phase * (k + 1) as f32).sin_cos();
+            (*u, *v) = (*u * c + *v * s, *v * c - *u * s);
+        }
         let base = mag(bins[0]);
         if base < 1e-10 {
             return Err("weak spectrum: change --position");
@@ -208,6 +224,7 @@ impl Default for Params {
 }
 enum SourceRef<'a> {
     Borrowed(&'a Source),
+    #[cfg(feature = "vst")]
     Shared(std::sync::Arc<Source>),
 }
 impl std::ops::Deref for SourceRef<'_> {
@@ -215,6 +232,7 @@ impl std::ops::Deref for SourceRef<'_> {
     fn deref(&self) -> &Source {
         match self {
             Self::Borrowed(s) => s,
+            #[cfg(feature = "vst")]
             Self::Shared(s) => s,
         }
     }
@@ -237,6 +255,7 @@ pub struct Voice<'a> {
     gain: f32,
     index: usize,
     len: usize,
+    legacy_cut: bool,
     fade: f32,
     rise: f32,
 }
@@ -304,6 +323,7 @@ impl<'a> Voice<'a> {
             gain: 10f32.powf(p.drive_db / 20.),
             index: 0,
             len,
+            legacy_cut: false,
             fade: 100. / r,
             rise: 4000. / r,
         })
@@ -325,6 +345,14 @@ impl<'a> Voice<'a> {
         }
         out[count..].fill(0.);
     }
+    // Old VST snapshots also tapered the signal entering the Cut filter.
+    fn pre_cut_fade(&self, left: usize) -> f32 {
+        if self.cut.is_some() && !self.legacy_cut {
+            1.
+        } else {
+            (left as f32 * self.fade).min(1.)
+        }
+    }
     fn render_raw(&mut self, out: &mut [f32]) {
         let count = out.len();
         if self.rack.is_some() {
@@ -338,8 +366,8 @@ impl<'a> Voice<'a> {
             let t = &self.src.table;
             let wave = t[i] + (self.phase - i as f32) * (t[i + 1] - t[i]);
             let click = self.src.attack.get(self.index).copied().unwrap_or(0.) * self.click;
-            let env = (self.index as f32 * self.rise).min(1.)
-                * ((self.remaining() - 1) as f32 * self.fade).min(1.);
+            let env =
+                (self.index as f32 * self.rise).min(1.) * self.pre_cut_fade(self.remaining() - 1);
             let dry =
                 wave * self.amp + click + self.src.layer.get(self.index).copied().unwrap_or(0.);
             let x = self.body.as_mut().map_or(dry, |eq| eq.process(dry)) * self.gain * env;
@@ -361,6 +389,7 @@ impl<'a> Voice<'a> {
 
     fn render_fx(&mut self) -> f32 {
         let left = self.remaining() - 1;
+        let fade = self.pre_cut_fade(left);
         let rack = self.rack.as_mut().unwrap();
         let factor = rack.factor;
         let t = &self.src.table;
@@ -373,7 +402,7 @@ impl<'a> Voice<'a> {
         let l = self.src.layer.get(self.index).copied().unwrap_or(0.);
         let m = self.src.layer.get(self.index + 1).copied().unwrap_or(0.);
         let mut frame = [0.; 4];
-        let fade = (left as f32 * self.fade).min(1.);
+
         for (k, v) in frame[..factor].iter_mut().enumerate() {
             let frac = k as f32 / factor as f32;
             let elapsed = self.index as f32 + frac;

@@ -1,21 +1,83 @@
+#pragma once
+#include "Kick.h"
+#include "Library.h"
+#include "BinaryData.h"
+#include "Font.h"
 // The LCD is drawn on a 500 x 344 pixel grid; only changes invalidate the display.
-struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget {
+struct Panel final : juce::AudioProcessorEditor, private juce::Timer, juce::FileDragAndDropTarget {
     Kick &k;
-    const Colour ink{0xff5fe37a}, paper{0xff0b1a10};
-    Image plate{ImageFileFormat::loadFrom(BinaryData::Plate_png, BinaryData::Plate_pngSize)};
-    Image screen{Image::RGB, 500, H, true};
+    const juce::Colour ink{0xff5fe37a}, paper{0xff0b1a10};
+    juce::Image plate{juce::ImageFileFormat::loadFrom(BinaryData::Plate_png, BinaryData::Plate_pngSize)};
+    juce::Image screen{juce::Image::RGB, 500, H, true};
     Values v{};
+    int failures = 0;
+    bool lastLegacy = false;
     bool lastCustom = false;
     int page = 0, active = -1, current = -1, rev = -1, rate = 48000, hit = -1, flash = 0;
     float tempo = 120, from = 0;
     Handle scope{nullptr, pk_free};
     std::vector<float> wave;
-    String names[2], notice;
-    std::unique_ptr<FileChooser> picker;
-#include "Entry.h"
-#include "Library.h"
-#include "Tools.h"
-    Panel(Kick &processor) : AudioProcessorEditor(processor), k(processor) {
+    juce::String names[2], notice;
+    std::unique_ptr<juce::FileChooser> picker;
+    // Take keyboard focus only during a numeric edit. The parameter stays unchanged
+    // until the entire input has passed validation.
+    struct Entry final : juce::TextEditor {
+        std::function<bool(const juce::KeyPress &)> special;
+        bool keyPressed(const juce::KeyPress &key) override {
+            if (special && special(key))
+                return true;
+            return juce::TextEditor::keyPressed(key);
+        }
+    } input;
+    int editing = -1;
+    bool invalid = false;
+    void initEntry();
+    void cancelEntry();
+    void startEntry(int i);
+    bool parseEntry(int i, juce::String raw, float &value);
+    bool commit();
+    void drawEntryHelp(juce::Graphics &g);
+
+    Library library;
+    juce::File libraryPref();
+    void chooseFolder();
+    void useFolder(const juce::File &dir);
+    int selectedIndex(const Library::List &files) const;
+    bool loadPreset(const juce::File &file);
+    bool selectPatch(int index, const Library::List &files);
+    void stepPatch(int direction);
+    juce::PopupMenu presetMenu(const Library::List &files);
+    void showPresets();
+
+    enum Tool { randomTool, saveTool, loadTool, folderTool, dragTool, exportTool, zoomTool, toolCount };
+    inline static const juce::Rectangle<int> tools[toolCount] = {
+        {10, 316, 77, 19},  {92, 316, 45, 19},  {142, 316, 45, 19}, {192, 316, 71, 19},
+        {268, 316, 83, 19}, {356, 316, 77, 19}, {438, 316, 52, 19}};
+    static constexpr int H = 344;
+    int node = -1, side = -1, scale = 0;
+    float span = 60;
+    bool draggingWav = false, custom = false;
+    juce::String userName;
+    Values defaults{};
+    int gx(int x) const;
+    int gy(int y) const;
+    void resizePanel();
+    void zoomMenu();
+    void setActual(int i, float value);
+    void mutate();
+    juce::File home(const juce::String &name);
+    bool writeWav(const juce::File &file);
+    juce::String fileStem() const;
+    void fileDialog(bool save, bool audio = false);
+    void dragOut();
+    float timeAt(int i) const;
+    juce::Point<int> handleAt(int i) const;
+    void drawPitch(juce::Graphics &g);
+    void startNode(int x, int y);
+    void moveNode(int x, int y);
+    void drawTools(juce::Graphics &g);
+
+    Panel(Kick &processor) : juce::AudioProcessorEditor(processor), k(processor) {
         setOpaque(true);
         initEntry();
         library.init(libraryPref(), home("Presets"));
@@ -29,9 +91,18 @@ struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget 
     }
     void timerCallback() override {
         bool dirty = false;
+        if (failures != k.failures) {
+            failures = k.failures;
+            notice = "HIT FAILED";
+            dirty = true;
+        }
+        if (lastLegacy != k.legacyCut) {
+            lastLegacy = k.legacyCut;
+            dirty = true;
+        }
         if (library.poll()) {
             if (notice == "SCANNING...")
-                notice = library.files.empty() ? "NO PRESETS" : String();
+                notice = library.files.empty() ? "NO PRESETS" : juce::String();
             repaint();
         }
         if (scale != k.zoom) {
@@ -39,7 +110,7 @@ struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget 
             dirty = true;
         }
         if (current != k.program || custom != k.custom || rev != k.revision || custom) {
-            const ScopedLock l(k.assetLock);
+            const juce::ScopedLock l(k.assetLock);
             if (current != k.program)
                 dirty = true;
             current = k.program;
@@ -51,7 +122,7 @@ struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget 
             defaults = custom ? k.reference : presets[current].v;
         }
         if (rev != k.revision) {
-            const ScopedLock l(k.assetLock);
+            const juce::ScopedLock l(k.assetLock);
             rev = k.revision;
             rate = k.rate;
             scope = k.assets.make(rate);
@@ -65,11 +136,14 @@ struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget 
             tempo = t;
             v = next;
             if (node < 0)
-                span = jmin(160.f, v[4] * 1.35f);
+                span = juce::jmin(160.f, v[param::sweep] * 1.35f);
             dirty = true;
             if (scope) {
                 pk_reset(scope.get());
-                wave.resize(pk_hit(scope.get(), v.data(), tempo, 1));
+                auto settings = makeHit(v);
+                wave.resize(pk_hit(scope.get(), &settings, tempo, 1, lastLegacy));
+                if (wave.empty())
+                    notice = "HIT FAILED";
                 if (!wave.empty())
                     pk_render(scope.get(), wave.data(), wave.size());
             }
@@ -85,10 +159,17 @@ struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget 
         if (dirty)
             repaint();
     }
-    void label(Graphics &g, int x, int y, String str, int scale = 1, bool invert = false) {
+    void label(juce::Graphics &g, int x, int y, juce::String str, int scale = 1, bool invert = false) {
         g.setColour(invert ? paper : ink);
         for (auto c : str) {
-            auto &rows = font6[(c >= 32 && c <= 126 ? c : 63) - 32];
+            if (c < 32 || c > 126) {
+                g.setFont(juce::FontOptions(11.f * scale));
+                g.drawFittedText(juce::String::charToString(c), x, y, 6 * scale, 11 * scale,
+                                 juce::Justification::centred, 1);
+                x += scale * 6;
+                continue;
+            }
+            auto &rows = font6[c - 32];
             for (int r = 0; r < 11; r++)
                 for (int col = 0; col < 6; col++)
                     if (rows[r] & (32 >> col))
@@ -96,10 +177,10 @@ struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget 
             x += scale * 6;
         }
     }
-    void centered(Graphics &g, int cx, int y, const String &str, bool inv = false) {
+    void centered(juce::Graphics &g, int cx, int y, const juce::String &str, bool inv = false) {
         label(g, cx - str.length() * 3, y, str, 1, inv);
     }
-    void box(Graphics &g, int x, int y, int w, int h, String str, bool on = false) {
+    void box(juce::Graphics &g, int x, int y, int w, int h, juce::String str, bool on = false) {
         g.setColour(ink);
         if (on)
             g.fillRect(x, y, w, h);
@@ -107,16 +188,16 @@ struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget 
             g.drawRect(x, y, w, h);
         centered(g, x + w / 2, y + (h - 11) / 2, str, on);
     }
-    void drawScope(Graphics &g) {
+    void drawScope(juce::Graphics &g) {
         g.setColour(ink);
         g.drawRect(151, 47, 339, 124);
         box(g, 152, 48, 42, 16, "WAVE", !k.pitchView);
         box(g, 195, 48, 44, 16, "PITCH", k.pitchView);
         label(g, 248, 50, displayValue(node < 0 ? 3 : node, v[node < 0 ? 3 : node]));
         label(g, 318, 50,
-              k.pitchView ? String(timeAt(node < 0 ? 3 : node), 1) + "MS"
-                          : String(roundToInt(1000. * wave.size() / rate)) + "MS");
-        label(g, 393, 50, String(tempo, 1) + " BPM");
+              k.pitchView ? juce::String(timeAt(node < 0 ? 3 : node), 1) + "MS"
+                          : juce::String(juce::roundToInt(1000. * wave.size() / rate)) + "MS");
+        label(g, 393, 50, juce::String(tempo, 1) + " BPM");
         g.setColour(ink);
         g.fillRect(151, 64, 339, 1);
         for (int x = 160; x <= 480; x += 8)
@@ -130,16 +211,17 @@ struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget 
         for (int x = 0; x < 320 && !wave.empty(); x++) {
             size_t start = x * wave.size() / 320, end = (x + 1) * wave.size() / 320;
             auto mm = std::minmax_element(wave.begin() + start, wave.begin() + end);
-            int top = 116 - roundToInt(*mm.second * 48), bottom = 116 - roundToInt(*mm.first * 48);
+            int top = 116 - juce::roundToInt(*mm.second * 48),
+                bottom = 116 - juce::roundToInt(*mm.first * 48);
             g.fillRect(x + 160, top, 1, bottom - top + 1);
             if ((x & 1) == 0)
                 for (int y = top + ((top + x / 2) & 3); y < 116; y += 4)
                     g.fillRect(x + 160, y, 1, 1);
         }
     }
-    void dial(Graphics &g, int i, int cx) {
+    void dial(juce::Graphics &g, int i, int cx) {
         const int cy = 245;
-        centered(g, cx, 208, String(specs[i].id).toUpperCase());
+        centered(g, cx, 208, juce::String(specs[i].id).toUpperCase());
         if (k.locks.load() & (1 << i)) {
             g.setColour(ink);
             g.fillRect(cx + 20, 213, 6, 5);
@@ -148,7 +230,8 @@ struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget 
         float value = k.state.getParameter(specs[i].id)->convertTo0to1(v[i]);
         auto point = [&](float a, float r) {
             float angle = (a - .5f) * 4.71f;
-            return Point<int>(cx + roundToInt(r * std::sin(angle)), cy - roundToInt(r * std::cos(angle)));
+            return juce::Point<int>(cx + juce::roundToInt(r * std::sin(angle)),
+                                    cy - juce::roundToInt(r * std::cos(angle)));
         };
         g.setColour(ink);
         for (int j = 0; j <= 32; j++) {
@@ -176,22 +259,22 @@ struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget 
             g.fillRect(cx - 26, 266, 52, 14);
         centered(g, cx, 267, displayValue(i, v[i]), invert);
     }
-    void paint(Graphics &dest) override {
-        Graphics g(screen);
+    void paint(juce::Graphics &dest) override {
+        juce::Graphics g(screen);
         g.fillAll(paper);
         label(g, 10, 7, "PHOSPHOR KICK", 2);
-        const auto pitch = 69. + 12. * std::log2(v[3] / 440.);
-        int midi = roundToInt(pitch), cents = roundToInt((pitch - midi) * 100.);
+        const auto pitch = 69. + 12. * std::log2(v[param::end] / 440.);
+        int midi = juce::roundToInt(pitch), cents = juce::roundToInt((pitch - midi) * 100.);
         label(g, 11, 28,
-              "GLAD2OS / " + MidiMessage::getMidiNoteName(midi, true, true, 3) + "  M" + String(midi) + "  " +
-                  (cents >= 0 ? "+" : "") + String(cents) + " CT");
+              "GLAD2OS / " + juce::MidiMessage::getMidiNoteName(midi, true, true, 3) + "  M" +
+                  juce::String(midi) + "  " + (cents >= 0 ? "+" : "") + juce::String(cents) + " CT");
         bool edited = false;
-        for (int i = 0; i < 24; i++)
+        for (int i = 0; i < paramCount; i++)
             edited |= std::abs(v[i] - defaults[i]) > specs[i].step * .51f;
         box(g, 202, 12, 22, 22, "<");
         box(g, 227, 12, 132, 22,
             (custom ? userName.substring(0, 16).toUpperCase()
-                    : String(current + 1).paddedLeft('0', 2) + " / " + presets[current].name) +
+                    : juce::String(current + 1).paddedLeft('0', 2) + " / " + presets[current].name) +
                 (edited ? " *" : ""));
         g.setColour(ink);
         for (int i = 0; i < 3; i++)
@@ -201,7 +284,7 @@ struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget 
         g.setColour(ink);
         g.fillRect(10, 41, 480, 1);
         // Left-hand botanical plate from the Phosphor LCD gallery.
-        g.setImageResamplingQuality(Graphics::mediumResamplingQuality);
+        g.setImageResamplingQuality(juce::Graphics::mediumResamplingQuality);
         g.drawImage(plate, 11, 48, 131, 123, 18, 168, 690, 690);
         drawScope(g);
         const char *tabs[] = {"01  /  OSCILLATOR", "02  /  SHAPE", "03  /  DRIVE + SYNC"};
@@ -219,18 +302,18 @@ struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget 
         if (notice.isNotEmpty())
             label(g, 388, 296, notice);
         else {
-            label(g, 391, 290, String(rate / 1000., 1) + " KHZ");
-            label(g, 391, 302, "MONO  /  " + displayValue(21, v[21]));
+            label(g, 391, 290, juce::String(rate / 1000., 1) + " KHZ");
+            label(g, 391, 302, "MONO  /  " + displayValue(param::quality, v[param::quality]));
         }
         if (editing >= 0)
             drawEntryHelp(g);
         else
             drawTools(g);
         // Subtle 4-neighbour phosphor spill. Use a copy so bright strokes stay sharp.
-        Image lit = screen.createCopy();
+        juce::Image lit = screen.createCopy();
         {
-            Image::BitmapData src(screen, Image::BitmapData::readOnly);
-            Image::BitmapData dst(lit, Image::BitmapData::readWrite);
+            juce::Image::BitmapData src(screen, juce::Image::BitmapData::readOnly);
+            juce::Image::BitmapData dst(lit, juce::Image::BitmapData::readWrite);
             for (int y = 1; y < H - 1; y++)
                 for (int x = 1; x < 499; x++) {
                     auto c = src.getPixelColour(x, y);
@@ -244,73 +327,84 @@ struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget 
                         dst.setPixelColour(x, y, paper.interpolatedWith(ink, light * .00032f));
                 }
         }
-        dest.setImageResamplingQuality(Graphics::lowResamplingQuality);
-        dest.drawImage(lit, getLocalBounds().toFloat(), RectanglePlacement::stretchToFit);
-        dest.setColour(Colours::black.withAlpha(.13f));
+        dest.setImageResamplingQuality(juce::Graphics::lowResamplingQuality);
+        dest.drawImage(lit, getLocalBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
+        dest.setColour(juce::Colours::black.withAlpha(.13f));
         for (int y = 1; y < getHeight(); y += 2)
             dest.fillRect(0, y, getWidth(), 1);
     }
-    void import(int slot, const File &f) {
-        notice = k.change(slot, f) ? String() : "BAD WAV / SIZE";
+    void import(int slot, const juce::File &f) {
+        notice = k.change(slot, f) ? juce::String() : "BAD WAV / SIZE";
         timerCallback();
         repaint();
     }
-    bool isInterestedInFileDrag(const StringArray &a) override {
-        return a.size() == 1 && (File(a[0]).isDirectory() || a[0].endsWithIgnoreCase(".pkick") ||
+    bool isInterestedInFileDrag(const juce::StringArray &a) override {
+        return a.size() == 1 && (juce::File(a[0]).isDirectory() || a[0].endsWithIgnoreCase(".pkick") ||
                                  a[0].endsWithIgnoreCase(".wav"));
     }
-    void filesDropped(const StringArray &a, int x, int y) override {
+    void filesDropped(const juce::StringArray &a, int x, int y) override {
         if (!isInterestedInFileDrag(a))
             return;
-        File f(a[0]);
+        juce::File f(a[0]);
         if (f.isDirectory()) {
             useFolder(f);
             return;
         }
         if (f.hasFileExtension("pkick")) {
-            notice = k.openPatch(f) ? String() : "BAD PRESET";
+            loadPreset(f);
             timerCallback();
             repaint();
             return;
         }
-        import(gy(y) >= 286 && gy(y) < 315 && gx(x) >= 198 && gx(x) < 386 ? 1 : 0, File(a[0]));
+        import(gy(y) >= 286 && gy(y) < 315 && gx(x) >= 198 && gx(x) < 386 ? 1 : 0, juce::File(a[0]));
     }
     void choose(int slot) {
-        picker = std::make_unique<FileChooser>("Choose a WAV", File(), "*.wav");
-        picker->launchAsync(FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
-                            [safe = Component::SafePointer<Panel>(this), slot](const FileChooser &fc) {
-                                if (safe && fc.getResult() != File())
-                                    safe->import(slot, fc.getResult());
-                            });
+        picker = std::make_unique<juce::FileChooser>("Choose a WAV", juce::File(), "*.wav");
+        picker->launchAsync(
+            juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+            [safe = juce::Component::SafePointer<Panel>(this), slot](const juce::FileChooser &fc) {
+                if (safe && fc.getResult() != juce::File())
+                    safe->import(slot, fc.getResult());
+            });
     }
     int knob(int x, int y) const {
         return y >= 204 && y <= 282 && x >= 10 && x < 490 ? page * 8 + (x - 10) / 60 : -1;
     }
-    void mouseDown(const MouseEvent &e) override {
+    void mouseDown(const juce::MouseEvent &e) override {
         if (editing >= 0 && !commit())
             cancelEntry();
         int x = gx(e.x), y = gy(e.y);
-        notice = String();
-        if (y >= 316 && y < 335) {
-            if (x >= 10 && x < 87)
+        notice = juce::String();
+        for (int i = 0; i < toolCount; i++) {
+            if (!tools[i].contains(x, y))
+                continue;
+            switch (i) {
+            case randomTool:
                 mutate();
-            if (x >= 92 && x < 137)
+                break;
+            case saveTool:
                 fileDialog(true);
-            if (x >= 142 && x < 187)
+                break;
+            case loadTool:
                 fileDialog(false);
-            if (x >= 192 && x < 263)
+                break;
+            case folderTool:
                 chooseFolder();
-            if (x >= 268 && x < 351)
+                break;
+            case dragTool:
                 draggingWav = true;
-            if (x >= 356 && x < 433)
+                break;
+            case exportTool:
                 fileDialog(true, true);
-            if (x >= 438 && x < 490)
+                break;
+            case zoomTool:
                 zoomMenu();
+                break;
+            }
             return;
         }
         if (y >= 47 && y < 65 && x >= 151 && x < 239) {
             k.pitchView = x >= 195;
-            k.changed();
             repaint();
             return;
         }
@@ -339,7 +433,7 @@ struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget 
         if (y >= 292 && y < 311 && x >= 10 && x < 386) {
             int slot = (x - 10) / 188;
             if ((x - 10) % 188 >= 160)
-                import(slot, File());
+                import(slot, juce::File());
             else
                 choose(slot);
         }
@@ -360,7 +454,7 @@ struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget 
         }
         timerCallback();
     }
-    void mouseDrag(const MouseEvent &e) override {
+    void mouseDrag(const juce::MouseEvent &e) override {
         if (draggingWav && e.getDistanceFromDragStart() > 5) {
             draggingWav = false;
             dragOut();
@@ -373,8 +467,8 @@ struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget 
         if (active < 0 || active == 21 || active == 22)
             return;
         auto *p = k.state.getParameter(specs[active].id);
-        p->setValueNotifyingHost(
-            jlimit(0.f, 1.f, from - e.getDistanceFromDragStartY() / (e.mods.isShiftDown() ? 1600.f : 190.f)));
+        p->setValueNotifyingHost(juce::jlimit(
+            0.f, 1.f, from - e.getDistanceFromDragStartY() / (e.mods.isShiftDown() ? 1600.f : 190.f)));
     }
     void finish() {
         draggingWav = false;
@@ -383,7 +477,7 @@ struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget 
                 if (i >= 0)
                     k.state.getParameter(specs[i].id)->endChangeGesture();
             node = side = -1;
-            span = jmin(160.f, v[4] * 1.35f);
+            span = juce::jmin(160.f, v[param::sweep] * 1.35f);
             repaint();
         }
         if (active >= 0) {
@@ -392,6 +486,5 @@ struct Panel final : AudioProcessorEditor, private Timer, FileDragAndDropTarget 
             repaint();
         }
     }
-    void mouseUp(const MouseEvent &) override { finish(); }
+    void mouseUp(const juce::MouseEvent &) override { finish(); }
 };
-inline AudioProcessorEditor *Kick::createEditor() { return new Panel(*this); }

@@ -12,48 +12,8 @@ struct Engine {
     fade: f32,
 }
 
-fn wav(bytes: &[u8], rate: u32) -> Option<Vec<f32>> {
-    let mut r = hound::WavReader::new(Cursor::new(bytes)).ok()?;
-    let spec = r.spec();
-    let n = spec.channels as usize;
-    if !(1..=16).contains(&n) || !(8000..=384000).contains(&spec.sample_rate) {
-        return None;
-    }
-    let mut mono = Vec::new();
-    let mut push = |i: usize, x: f32| {
-        if i.is_multiple_of(n) {
-            mono.push(0.)
-        }
-        *mono.last_mut().unwrap() += x / n as f32;
-    };
-    match spec.sample_format {
-        hound::SampleFormat::Float => {
-            for (i, x) in r.samples::<f32>().enumerate() {
-                push(i, x.ok()?)
-            }
-        }
-        hound::SampleFormat::Int => {
-            for (i, x) in r.samples::<i32>().enumerate() {
-                push(i, x.ok()? as f32)
-            }
-        }
-    }
-    if spec.sample_rate == rate {
-        return Some(mono);
-    }
-    let ratio = spec.sample_rate as f64 / rate as f64;
-    let len = ((mono.len() as f64 / ratio) as usize).min(rate as usize * 30);
-    Some(
-        (0..len)
-            .map(|i| {
-                let pos = i as f64 * ratio;
-                let j = pos as usize;
-                let a = mono[j];
-                a + (mono.get(j + 1).copied().unwrap_or(a) - a) * pos.fract() as f32
-            })
-            .collect(),
-    )
-}
+// Generated from the same Parameters.def that defines Hit and specs in Kick.h.
+include!(concat!(env!("OUT_DIR"), "/hit.rs"));
 fn make(rate: u32, main: &[u8], layer: &[u8]) -> Option<Engine> {
     if !(8000..=384000).contains(&rate) {
         return None;
@@ -61,10 +21,17 @@ fn make(rate: u32, main: &[u8], layer: &[u8]) -> Option<Engine> {
     let mut src = if main.is_empty() {
         Source::sine(rate).ok()?
     } else {
-        Source::new(&wav(main, rate)?, rate, 0., 1.).ok()?
+        let (mono, sr) = super::read_mono(Cursor::new(main)).ok()?;
+        let samples = if sr == rate {
+            mono
+        } else {
+            super::resample(&mono, sr, rate, rate as usize * 30)
+        };
+        Source::new(&samples, rate, 0., 1.).ok()?
     };
     if !layer.is_empty() {
-        src.set_layer(&wav(layer, rate)?, rate, 0.55, 24.).ok()?;
+        let (mono, sr) = super::read_mono(Cursor::new(layer)).ok()?;
+        src.set_layer(&mono, sr, 0.55, 24.).ok()?;
     }
     Some(Engine {
         source: Arc::new(src),
@@ -105,39 +72,53 @@ unsafe extern "C" fn pk_free(e: *mut Engine) {
 #[unsafe(no_mangle)]
 extern "C" fn pk_reset(e: &mut Engine) {
     e.voice = None;
-    e.last = 0.;
-    e.fade = 0.;
+    e.carry = e.last;
+    e.fade = if e.last == 0. { 0. } else { 1. };
 }
 #[unsafe(no_mangle)]
-extern "C" fn pk_hit(e: &mut Engine, v: &[f32; 24], bpm: f32, velocity: f32) -> usize {
-    // Order matches the three parameter pages in Plugin.cpp.
+extern "C" fn pk_transfer(next: &mut Engine, old: &Engine) {
+    next.last = old.last;
+    pk_reset(next);
+}
+#[unsafe(no_mangle)]
+extern "C" fn pk_hit(e: &mut Engine, v: &Hit, bpm: f32, velocity: f32, legacy_cut: bool) -> usize {
+    let n = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        hit(e, v, bpm, velocity, legacy_cut)
+    }))
+    .unwrap_or(0);
+    if n == 0 {
+        pk_reset(e);
+    }
+    n
+}
+fn hit(e: &mut Engine, v: &Hit, bpm: f32, velocity: f32, legacy_cut: bool) -> usize {
     let hz = |x: f32| x.min(e.source.rate / 32. - 0.1);
     let Ok(pitch) = Pitch::new(&[
-        (0., hz(v[0])),
-        (v[4] * v[14] / 100., hz(v[1])),
-        (v[4] * v[15] / 100., hz(v[2])),
-        (v[4], v[3]),
+        (0., hz(v.start)),
+        (v.sweep * v.point_a / 100., hz(v.punch)),
+        (v.sweep * v.point_b / 100., hz(v.bend)),
+        (v.sweep, v.end),
     ]) else {
         return 0;
     };
     let p = Params {
         pitch,
-        decay_ms: v[5],
-        click: v[6],
-        phase_deg: v[8],
-        body_hz: v[9],
-        body_db: v[10],
-        bass_cut_ms: (v[11] > 0.).then_some(v[11]),
-        bass_hz: v[12],
-        drive_db: v[17],
-        sync: (v[22] > 0.5).then_some((bpm.clamp(30., 400.), v[23])),
+        decay_ms: v.length,
+        click: v.click,
+        phase_deg: v.phase,
+        body_hz: v.body,
+        body_db: v.boost,
+        bass_cut_ms: (v.cut > 0.).then_some(v.cut),
+        bass_hz: v.lowcut,
+        drive_db: v.drive,
+        sync: (v.sync > 0.5).then_some((bpm.clamp(30., 400.), v.beats)),
         effects: Effects {
-            sub_drive_db: Some(v[16]),
-            crossover: v[18],
-            asymmetry: v[19],
-            rumble: v[20],
-            transient_db: v[13],
-            oversample: match v[21] as i32 {
+            sub_drive_db: Some(v.sub),
+            crossover: v.split,
+            asymmetry: v.bias,
+            rumble: v.rumble,
+            transient_db: v.attack,
+            oversample: match v.quality as i32 {
                 0 => 1,
                 1 => 2,
                 _ => 4,
@@ -148,23 +129,63 @@ extern "C" fn pk_hit(e: &mut Engine, v: &[f32; 24], bpm: f32, velocity: f32) -> 
     e.voice = Voice::start(SourceRef::Shared(e.source.clone()), p).ok();
     e.carry = e.last;
     e.fade = 1.;
-    e.gain = velocity * super::fx::db(v[7]);
+    if let Some(voice) = &mut e.voice {
+        voice.legacy_cut = legacy_cut;
+    }
+    e.gain = velocity * super::fx::db(v.output);
     e.voice.as_ref().map_or(0, Voice::remaining)
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn pk_render(e: &mut Engine, out: *mut f32, len: usize) {
     let out = unsafe { slice::from_raw_parts_mut(out, len) };
-    let Some(voice) = &mut e.voice else {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render(e, out))).is_err() {
+        pk_reset(e);
         out.fill(0.);
-        return;
-    };
-    voice.render(out);
+    }
+}
+fn render(e: &mut Engine, out: &mut [f32]) {
+    if let Some(voice) = &mut e.voice {
+        voice.render(out);
+        if voice.remaining() == 0 {
+            e.voice = None;
+        }
+    } else {
+        out.fill(0.);
+        if e.fade == 0. {
+            return;
+        }
+    }
     for v in out {
         *v = (*v * e.gain + e.carry * e.fade).clamp(-1., 1.);
         e.fade = (e.fade - 1000. / e.source.rate).max(0.);
         e.last = *v;
     }
-    if voice.remaining() == 0 {
-        e.voice = None;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reset_transfer_and_failed_hit_fade_to_silence() {
+        let mut old = make(48000, &[], &[]).unwrap();
+        old.last = 0.75;
+        for action in 0..3 {
+            let mut e = make(48000, &[], &[]).unwrap();
+            e.last = old.last;
+            match action {
+                0 => pk_reset(&mut e),
+                1 => {
+                    e.last = 0.;
+                    pk_transfer(&mut e, &old);
+                }
+                _ => assert_eq!(pk_hit(&mut e, &Hit::default(), 120., 1., false), 0),
+            }
+            let mut out = [0.; 64];
+            render(&mut e, &mut out[..16]);
+            render(&mut e, &mut out[16..]);
+            assert_eq!(out[0], 0.75);
+            assert!(out.windows(2).all(|p| p[0] >= p[1] && p[0] - p[1] < 0.017));
+            assert_eq!(out[49], 0.);
+        }
     }
 }

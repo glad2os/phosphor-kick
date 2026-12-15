@@ -1,16 +1,6 @@
-// Take keyboard focus only during a numeric edit. The parameter stays unchanged
-// until the entire input has passed validation.
-struct Entry final : TextEditor {
-    std::function<bool(const KeyPress &)> special;
-    bool keyPressed(const KeyPress &key) override {
-        if (special && special(key))
-            return true;
-        return TextEditor::keyPressed(key);
-    }
-} input;
-int editing = -1;
-bool invalid = false;
-void initEntry() {
+#include "Editor.h"
+using namespace juce;
+void Panel::initEntry() {
     addChildComponent(input);
     input.setMultiLine(false);
     input.setSelectAllWhenFocused(true);
@@ -42,7 +32,7 @@ void initEntry() {
             return true;
         }
         if (code == KeyPress::tabKey) {
-            int next = (editing + (key.getModifiers().isShiftDown() ? 23 : 1)) % 24;
+            int next = (editing + (key.getModifiers().isShiftDown() ? paramCount - 1 : 1)) % paramCount;
             if (commit())
                 startEntry(next);
             return true;
@@ -50,14 +40,14 @@ void initEntry() {
         return false;
     };
 }
-void cancelEntry() {
+void Panel::cancelEntry() {
     editing = -1;
     invalid = false;
     input.setVisible(false);
     repaint();
 }
-void startEntry(int i) {
-    if (i < 0 || i >= 24)
+void Panel::startEntry(int i) {
+    if (i < 0 || i >= paramCount)
         return;
     page = i / 8;
     editing = i;
@@ -67,7 +57,7 @@ void startEntry(int i) {
                     roundToInt(18 * z));
     input.setFont(Font(FontOptions(Font::getDefaultMonospacedFontName(), 10.f * z, Font::bold)));
     auto text = displayValue(i, k.values()[i]);
-    if (i != 21 && i != 22 && text != "OFF")
+    if (i != param::quality && i != param::sync && text != "OFF")
         text = text.dropLastCharacters(String(specs[i].unit).length());
     input.setText(text, false);
     input.setVisible(true);
@@ -76,10 +66,10 @@ void startEntry(int i) {
     input.selectAll();
     repaint();
 }
-bool parseEntry(int i, String raw, float &value) {
+bool Panel::parseEntry(int i, String raw, float &value) {
     auto s = raw.trim().toUpperCase().replaceCharacter(',', '.');
     // Live octave names: middle C is C3 / MIDI 60.
-    if (i == 3 && (s.startsWithChar('M') || String("ABCDEFG").containsChar(s[0]))) {
+    if (i == param::end && (s.startsWithChar('M') || String("ABCDEFG").containsChar(s[0]))) {
         int midi = -1;
         if (s.startsWithChar('M')) {
             auto num = s.substring(1);
@@ -99,7 +89,7 @@ bool parseEntry(int i, String raw, float &value) {
         value = (float)MidiMessage::getMidiNoteInHertz(midi);
         return value >= specs[i].min && value <= specs[i].max;
     }
-    if (i == 21) {
+    if (i == param::quality) {
         if (s.endsWithChar('X'))
             s = s.dropLastCharacters(1);
         if (s != "1" && s != "2" && s != "4")
@@ -107,13 +97,13 @@ bool parseEntry(int i, String raw, float &value) {
         value = s == "1" ? 0 : s == "2" ? 1 : 2;
         return true;
     }
-    if (i == 22) {
+    if (i == param::sync) {
         if (s != "0" && s != "1" && s != "ON" && s != "OFF")
             return false;
         value = (s == "1" || s == "ON") ? 1.f : 0.f;
         return true;
     }
-    if (i == 11 && s == "OFF")
+    if (i == param::cut && s == "OFF")
         s = "0";
     String suffix = specs[i].unit;
     if (suffix.isNotEmpty() && s.endsWith(suffix))
@@ -125,7 +115,7 @@ bool parseEntry(int i, String raw, float &value) {
     value = s.getFloatValue();
     return std::isfinite(value) && value >= specs[i].min && value <= specs[i].max;
 }
-bool commit() {
+bool Panel::commit() {
     if (editing < 0)
         return true;
     int i = editing;
@@ -144,12 +134,12 @@ bool commit() {
     timerCallback();
     return true;
 }
-void drawEntryHelp(Graphics &g) {
+void Panel::drawEntryHelp(Graphics &g) {
     auto i = editing;
-    String hint = i == 21   ? "1X / 2X / 4X"
-                  : i == 22 ? "OFF / ON"
-                            : displayValue(i, specs[i].min) + " .. " + displayValue(i, specs[i].max);
-    if (i == 3)
+    String hint = i == param::quality ? "1X / 2X / 4X"
+                  : i == param::sync ? "OFF / ON"
+                                     : displayValue(i, specs[i].min) + " .. " + displayValue(i, specs[i].max);
+    if (i == param::end)
         hint = "20-160 HZ / A0 / M33";
     box(g, 10, 316, 480, 19,
         (invalid ? "INVALID   " : "") + String(specs[i].id).toUpperCase() + "   " + hint +

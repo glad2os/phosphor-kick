@@ -1,4 +1,4 @@
-use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
+use hound::{SampleFormat, WavSpec, WavWriter};
 use kick::{Params, Source, Voice};
 use std::{error::Error, fs::File, hint::black_box, io::BufWriter, path::PathBuf, time::Instant};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -21,31 +21,7 @@ Options (numeric): --start-freq 230 --end-freq 48 --pitch-decay 55ms
 Generate keeps custom pitch points fixed. Otherwise it varies pitch, sweep, length and click around these settings.
 Output is mono float WAV at source rate. Existing files are protected.";
 fn read(path: &str) -> Result<(Vec<f32>, u32)> {
-    let mut reader = WavReader::open(path)?;
-    let s = reader.spec();
-    if s.channels == 0 || s.bits_per_sample == 0 || s.bits_per_sample > 32 {
-        return Err("unsupported WAV".into());
-    }
-    let mut mono = Vec::new();
-    let mut push = |i: usize, v: f32| {
-        if i.is_multiple_of(s.channels as usize) {
-            mono.push(0.)
-        }
-        *mono.last_mut().unwrap() += v / s.channels as f32;
-    };
-    match s.sample_format {
-        SampleFormat::Float => {
-            for (i, v) in reader.samples::<f32>().enumerate() {
-                push(i, v?)
-            }
-        }
-        SampleFormat::Int => {
-            for (i, v) in reader.samples::<i32>().enumerate() {
-                push(i, v? as f32)
-            }
-        }
-    }
-    Ok((mono, s.sample_rate))
+    kick::read_mono(std::io::BufReader::new(File::open(path)?))
 }
 fn run() -> Result<()> {
     let mut args = std::env::args().skip(1);

@@ -43,7 +43,7 @@ After building the plug-in, run `target/vst/Inspect --bank target/Vol1` with a f
 
 ## Build the VST3
 
-Install Rust stable, Xcode Command Line Tools, CMake 3.22+, Ninja and Git. From the repository root run
+Install Rust stable (1.87+), Xcode Command Line Tools, CMake 3.22+, Ninja and Git. From the repository root run
 
 ```sh
 ./plugin/build.sh
@@ -65,15 +65,24 @@ cargo build --locked --release
 
 To use a recording, pass its path after the subcommand, for example `kick synth input.wav -o kick.wav`. Output is mono 32-bit float WAV. With no source the default rate is 48 kHz.
 
+## Timing and presets
+
+Quality 1× adds no filter delay. At 2× and 4× the decimation filters delay the signal by about 6.5 and 9.75 output samples respectively (0.14 and 0.20 ms at 48 kHz). The plug-in reports zero latency to keep existing sessions aligned as before. Use the same quality for layered hits or adjust alignment manually.
+
+The browser scans up to eight subfolder levels, 20,000 directory entries and 2,048 presets. Choose a narrower folder for larger collections. Factory sounds keep your WAVs. Loading a file replaces both slots and displays **WAV REPLACED** if a loaded sample changes. Zoom and Wave/Pitch are local to the plug-in instance.
+
+Format 2 keeps the PK11 header and maps controls by ID. Missing controls use factory defaults. Older snapshots retain the original Cut envelope. WAV resynthesis can sound different because the engine now estimates the fundamental and filters sample-rate conversions.
+
 ## Tests
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --release
+cargo test --locked --all-features
+cargo test --locked --release --all-features
 ```
 
-The macOS job also loads the compiled bundle in a JUCE host at 44.1, 48 and 96 kHz. It checks MIDI timing, stereo output, state recall, editor interactions and WAV export. The editor tests use a generated WAV, so a private sample library is unnecessary.
+The macOS job also loads the compiled bundle in a JUCE host at 44.1, 48 and 96 kHz. It checks MIDI timing, stereo output, state recall, editor interactions and WAV export. It compares the version 1.1 state and audio in `tests/fixtures` and checks Vol. 1 settings against `Bank.h`. Editor tests write to `target/`. Use `target/vst/Inspect --screenshots` to update README images.
 
 ## Source and credits
 

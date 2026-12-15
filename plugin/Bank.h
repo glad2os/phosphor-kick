@@ -1,5 +1,5 @@
 #pragma once
-#include "Kick.h"
+#include "Editor.h"
 #include <iostream>
 
 // Groups of four. Columns match specs[] in Kick.h. Each row has an independent
@@ -59,21 +59,27 @@ constexpr Patch bank[] = {
      {294, 236, 157, 98, 91, 205, .57, -4, 211, 185, 7, 135, 190, 2, 17, 56, 1, 4, 215, .15, 0, 1, 0, .33}},
     {"24 Deep Space",
      {175, 84, 41, 32.7, 152, 1390, .18, -6, 0, 67, 2.5, 0, 100, -4, 14, 62, 3, 6, 132, -.13, .53, 2, 0, 2}}};
-static bool makeBank(File dir) {
+static bool makeBank(juce::File dir) {
+    using namespace juce;
     if (dir.createDirectory().failed())
         return false;
     Kick k;
     k.prepareToPlay(48000, 512);
     Panel panel(k);
+    auto root = File::getCurrentWorkingDirectory().getChildFile("presets/Vol1");
+    auto committed = root.findChildFiles(File::findFiles, true, "*.pkick");
+    if (committed.size() != (int)std::size(bank))
+        return false;
     int index = 0;
     for (const auto &patch : bank) {
         k.bpm = std::array<float, 6>{174, 155, 126, 90, 145, 96}[index++ / 4];
-        for (int i = 0; i < 24; i++) {
+        for (int i = 0; i < paramCount; i++) {
             if (patch.v[i] < specs[i].min || patch.v[i] > specs[i].max)
                 return false;
             panel.setActual(i, patch.v[i]);
         }
-        k.locks = Kick::defaultLocks | (1 << 3);
+        k.locks = Kick::defaultLocks | (1 << param::end);
+        k.legacyCut = true; // Vol. 1 uses the original Cut envelope.
         auto settings = k.values();
         auto file = dir.getChildFile(String(patch.name) + ".pkick");
         auto wav = dir.getChildFile(String(patch.name) + ".wav");
@@ -82,9 +88,15 @@ static bool makeBank(File dir) {
         k.setCurrentProgram(0);
         if (!k.openPatch(file) || k.values() != settings)
             return false;
+        auto found = std::find_if(committed.begin(), committed.end(),
+                                  [&](const File &f) { return f.getFileName() == file.getFileName(); });
+        if (found == committed.end() || !k.openPatch(*found) || k.values() != settings || !k.legacyCut ||
+            k.locks != (Kick::defaultLocks | (1 << param::end)) || k.assets.audio[0].getSize() ||
+            k.assets.audio[1].getSize())
+            return false;
         if (!panel.writeWav(wav))
             return false;
-        std::cout << patch.name << "  " << settings[3] << " Hz\n";
+        std::cout << patch.name << "  " << settings[param::end] << " Hz\n";
     }
     return true;
 }
